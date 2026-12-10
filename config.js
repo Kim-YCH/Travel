@@ -8,7 +8,7 @@
  * localStorage.removeItem('travel_debug_enabled'); location.reload();
  */
 window.TRAVEL_CONFIG = Object.freeze({
-  API_URL: 'https://script.google.com/macros/s/AKfycbyUkeZoNZ31zn34P2l4l4xgPdVocvtfsw6RLJFuRJIS5yVNF1RlXrFUnH0Mqv-AD_Yc/exec',
+  API_URL: 'https://script.google.com/macros/s/AKfycbzgIERMNEHdLxpCuW9c5-9z1MxtlpkGkkQGXbD5XnoWxTfCNH8RdD8Wghg-1KD34yFY/exec',
   GOOGLE_MAPS_API_KEY: 'AIzaSyCLrHk9V-eQby0aDVx31iwFyqmhI-jIs4Q',
   APP_VERSION: '261210'
 });
