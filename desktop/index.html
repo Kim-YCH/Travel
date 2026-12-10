@@ -1,25 +1,25 @@
 <!DOCTYPE html>
-<!-- version: 20261108.1 -->
+<!-- version: 261210 -->
 <html lang="zh-TW">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>出發囉</title>
-  <link rel="icon" type="image/svg+xml" href="../favicon.svg?v=20261108.1" />
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg?v=261210" />
 
-  <script src="../js/device-router.js?v=20261108.1" data-current-view="desktop" data-mobile-url="../" data-desktop-url="./"></script>
-  <script src="../vendor/vue.global.prod.js?v=20261108.1"></script>
-  <script src="../vendor/Sortable.min.js?v=20261108.1"></script>
+  <script src="../js/device-router.js?v=261210" data-current-view="desktop" data-mobile-url="../" data-desktop-url="./"></script>
+  <script src="../vendor/vue.global.prod.js?v=261210"></script>
+  <script src="../vendor/Sortable.min.js?v=261210"></script>
 
-  <link rel="stylesheet" href="../style.css?v=20261108.1" />
-  <link rel="stylesheet" href="../cloud-theme.css?v=20261108.1" />
-  <link rel="stylesheet" href="./desktop.css?v=20261108.1" />
+  <link rel="stylesheet" href="../style.css?v=261210" />
+  <link rel="stylesheet" href="../cloud-theme.css?v=261210" />
+  <link rel="stylesheet" href="./desktop.css?v=261210" />
   <!-- 必須排在所有專案 CSS 之後，才能重現 CDN 的層疊行為（理由同手機版 index.html）。 -->
-  <link rel="stylesheet" href="../tailwind-static.css?v=20261108.1" />
-  <link rel="stylesheet" href="../journal-theme.css?v=20261108.1" />
-  <link rel="stylesheet" href="../journal-finance.css?v=20261108.1" />
-  <link rel="stylesheet" href="../journal-prep.css?v=20261108.1" />
-  <link rel="stylesheet" href="../flights.css?v=20261108.1" />
+  <link rel="stylesheet" href="../tailwind-static.css?v=261210" />
+  <link rel="stylesheet" href="../journal-theme.css?v=261210" />
+  <link rel="stylesheet" href="../journal-finance.css?v=261210" />
+  <link rel="stylesheet" href="../journal-prep.css?v=261210" />
+  <link rel="stylesheet" href="../flights.css?v=261210" />
 </head>
 <body class="desktop-body journal-theme">
 
@@ -212,7 +212,9 @@
           </div>
 
           <div v-if="!isMapReady" class="desktop-map-boot">
-            <button type="button" class="desktop-primary" @click="switchDayViewMode('map')">載入地圖</button>
+            <p v-if="mapLoadStatus === 'error'" role="status">地圖暫時無法載入</p>
+            <span v-else-if="mapLoadStatus === 'loading'" role="status">地圖載入中…</span>
+            <button v-if="mapLoadStatus !== 'loading'" type="button" class="desktop-primary" @click="retryDayMap">{{ mapLoadStatus === 'error' ? '重試地圖' : '載入地圖' }}</button>
           </div>
 
           <div id="map" class="desktop-map"></div>
@@ -936,6 +938,7 @@
             <button type="button" class="desktop-ghost" @click="exportItinerary">複製行程文字</button>
             <button type="button" class="desktop-ghost" @click="shareItinerary">分享行程</button>
             <button type="button" class="desktop-ghost" @click="downloadBackupHtml">下載 HTML 備份</button>
+            <button type="button" class="desktop-ghost" @click="downloadCalendarIcs">下載行事曆（.ics）</button>
           </article>
 
           <article class="card desktop-settings-actions">
@@ -1233,30 +1236,30 @@
   </div>
 </div>
 
-<script src="../config.js?v=20261108.1"></script>
+<script src="../config.js?v=261210"></script>
 <!-- sw.js 在站台根目錄，桌面版在 desktop/ 底下，必須明確指定路徑才註冊得到。 -->
-<script src="../cache-refresh.js?v=20261108.1" data-sw-url="../sw.js"></script>
-<script src="../keyword-map.js?v=20261108.1"></script>
-<script src="../js/utils.js?v=20261108.1"></script>
-<script src="../js/api.js?v=20261108.1"></script>
-<script src="../js/cache.js?v=20261108.1"></script>
-<script src="../js/maps.js?v=20261108.1"></script>
-<script src="../js/places.js?v=20261108.1"></script>
-<script src="../js/itinerary.js?v=20261108.1"></script>
-<script src="../js/hotels.js?v=20261108.1"></script>
-<script src="../js/expenses.js?v=20261108.1"></script>
-<script src="../js/sync-queue.js?v=20261108.1"></script>
-<script src="../js/sync-debug.js?v=20261108.1"></script>
-<script src="../js/personal-ledger.js?v=20261108.1"></script>
-<script src="../js/weather.js?v=20261108.1"></script>
-<script src="../js/export.js?v=20261108.1"></script>
-<script src="../js/probe-search.js?v=20261108.1"></script>
-<script src="../js/icon-system.js?v=20261108.1"></script>
-<script src="../js/flights.js?v=20261108.1"></script>
-<script src="../js/flight-ui.js?v=20261108.1"></script>
-<script src="../app.js?v=20261108.1"></script>
-<script src="../search-zh-label.js?v=20261108.1"></script>
-<script src="../prep-checklist.js?v=20261108.1"></script>
+<script src="../cache-refresh.js?v=261210" data-sw-url="../sw.js"></script>
+<script src="../keyword-map.js?v=261210"></script>
+<script src="../js/utils.js?v=261210"></script>
+<script src="../js/api.js?v=261210"></script>
+<script src="../js/cache.js?v=261210"></script>
+<script src="../js/maps.js?v=261210"></script>
+<script src="../js/places.js?v=261210"></script>
+<script src="../js/itinerary.js?v=261210"></script>
+<script src="../js/hotels.js?v=261210"></script>
+<script src="../js/expenses.js?v=261210"></script>
+<script src="../js/sync-queue.js?v=261210"></script>
+<script src="../js/sync-debug.js?v=261210"></script>
+<script src="../js/personal-ledger.js?v=261210"></script>
+<script src="../js/weather.js?v=261210"></script>
+<script src="../js/export.js?v=261210"></script>
+<script src="../js/probe-search.js?v=261210"></script>
+<script src="../js/icon-system.js?v=261210"></script>
+<script src="../js/flights.js?v=261210"></script>
+<script src="../js/flight-ui.js?v=261210"></script>
+<script src="../app.js?v=261210"></script>
+<script src="../search-zh-label.js?v=261210"></script>
+<script src="../prep-checklist.js?v=261210"></script>
 <script>
   (() => {
     const modalSelector = '[data-desktop-modal-mask]';

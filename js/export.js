@@ -10,8 +10,10 @@
   //   appVersion          版本字串（寫在備份頁尾與檔名）
   //   isKoreaTrip         是否為韓國行程，決定地圖按鈕文字
   //   dayLabel(d)         Day 的日期標籤
+  //   dayDateYMD(d)       Day 的 YYYY-MM-DD 日期
   //   getDayOrderedItems(d, isAlternative)  已排序的當日行程
   //   getHotelsForDay(d)  當日住宿
+  //   getFlightsForDay(d) 當日顯示於行程的航班
   //   getMapExportLinks(place)  地圖連結
 
   const esc = (s) => window.TravelUtils.escapeHtml(s);
@@ -19,6 +21,14 @@
   const info = (item) => window.TravelItinerary.getItineraryInfoText(item);
 
   const oneLine = (text) => String(text || '').replace(/\n/g, ' ');
+  const getFlights = (ctx, day) => ctx.getFlightsForDay?.(day) || [];
+  const flightTitle = flight => [flight.typeLabel, flight.flightNo].filter(Boolean).join(' ') || '航班';
+  const flightLeg = (airport, date, clock, terminal) => [airport, date, clock, terminal].filter(Boolean).join(' ');
+  const flightDetails = flight => [
+    flightLeg(flight.departAirport, flight.departDateLabel, flight.departTimeLabel, flight.departTerminal) + ' → ' +
+    flightLeg(flight.arriveAirport, flight.arriveDateLabel, flight.arriveTimeLabel, flight.arriveTerminal),
+    flight.note
+  ].filter(Boolean).join('\n');
 
   const buildItineraryText = (ctx) => {
     const { trip, totalDays, dayLabel, getDayOrderedItems, getHotelsForDay } = ctx;
@@ -35,8 +45,9 @@
       const dayItems = getDayOrderedItems(d, false);
       const dayAlternatives = getDayOrderedItems(d, true);
       const dayHotels = getHotelsForDay(d);
+      const dayFlights = getFlights(ctx, d);
 
-      if (dayItems.length === 0 && dayAlternatives.length === 0 && dayHotels.length === 0) {
+      if (!dayItems.length && !dayAlternatives.length && !dayHotels.length && !dayFlights.length) {
         text += '  (無行程)\n\n';
         continue;
       }
@@ -50,15 +61,15 @@
 
       dayItems.forEach((item) => { text += line(item, '  '); });
 
-      if (dayAlternatives.length > 0) {
-        text += `  📌 備案\n`;
-        dayAlternatives.forEach((item) => { text += line(item, '    '); });
-      }
-
       dayHotels.forEach((hotel) => {
         const addr = hotel.address ? ` (${hotel.address})` : '';
         text += `  🏠 ${hotel.name || '住宿'}${addr}\n`;
       });
+      dayFlights.forEach(flight => { text += `  ✈ ${flightTitle(flight)} ${oneLine(flightDetails(flight))}\n`; });
+      if (dayAlternatives.length > 0) {
+        text += `  📌 備案\n`;
+        dayAlternatives.forEach((item) => { text += line(item, '    '); });
+      }
 
       text += '\n';
     }
@@ -124,16 +135,20 @@
       const dayItems = getDayOrderedItems(d, false);
       const dayAlternatives = getDayOrderedItems(d, true);
       const dayHotels = getHotelsForDay(d);
-      if (dayItems.length === 0 && dayAlternatives.length === 0 && dayHotels.length === 0) continue;
+      const dayFlights = getFlights(ctx, d);
+      if (!dayItems.length && !dayAlternatives.length && !dayHotels.length && !dayFlights.length) continue;
 
       const label = dayLabel(d);
       body += `<section class="day-section"><h2>📅 Day ${d}${label ? `｜${esc(label)}` : ''}</h2>`;
       dayItems.forEach((item) => { body += buildBackupPlaceCardHtml(ctx, item, '📍'); });
+      dayHotels.forEach((hotel) => { body += buildBackupPlaceCardHtml(ctx, hotel, '🏠'); });
+      dayFlights.forEach(flight => {
+        body += `<div class="place-card"><div class="place-title">${esc(flightTitle(flight))}</div><div class="place-address">${esc(flightDetails(flight)).replace(/\n/g, '<br>')}</div></div>`;
+      });
       if (dayAlternatives.length) {
         body += `<div class="sub-title">📌 備案</div>`;
         dayAlternatives.forEach((item) => { body += buildBackupPlaceCardHtml(ctx, item, '📌'); });
       }
-      dayHotels.forEach((hotel) => { body += buildBackupPlaceCardHtml(ctx, hotel, '🏠'); });
       body += `</section>`;
     }
 
@@ -155,15 +170,82 @@
 </html>`;
   };
 
-  const backupFileName = (tripName, appVersion) => {
-    const safeName = String(tripName || 'trip').replace(/[\\/:*?"<>|]+/g, '_');
-    return `${safeName}_備份行程_${appVersion}.html`;
+  const safeFileName = tripName => String(tripName || 'trip').replace(/[\\/:*?"<>|\x00-\x1f]+/g, '_');
+  const backupFileName = (tripName, appVersion) => `${safeFileName(tripName)}_備份行程_${appVersion}.html`;
+  const calendarFileName = tripName => `${safeFileName(tripName)}_行程.ics`;
+
+  const calendarText = value => String(value ?? '').replace(/\\/g, '\\\\')
+    .replace(/\r\n|\r|\n/g, '\\n').replace(/[;,]/g, '\\$&').replace(/[\x00-\x1f\x7f]/g, '');
+  const icsInstant = date => date.toISOString().replace(/[-:]|\.\d{3}/g, '');
+  const icsDate = date => date.replace(/-/g, '');
+  const nextIcsDate = date => icsInstant(new Date(Date.parse(date + 'T00:00:00Z') + 86400000)).slice(0, 8);
+  const foldCalendarLine = (line, encoder) => {
+    let size = 0;
+    let output = '';
+    for (const char of line) {
+      const bytes = encoder.encode(char).length;
+      if (size + bytes > 75) {
+        output += '\r\n ';
+        size = 1;
+      }
+      output += char;
+      size += bytes;
+    }
+    return output;
+  };
+
+  const buildCalendarIcs = (ctx, now = new Date()) => {
+    const { trip, totalDays, dayDateYMD, getDayOrderedItems, getHotelsForDay } = ctx;
+    if (!trip) return '';
+    const events = [];
+    const stays = new Map();
+    const stamp = icsInstant(now);
+    const addEvent = (kind, id, start, end, summary, location, description) => {
+      const uid = [trip.id || trip.name, kind, id].map(value => encodeURIComponent(String(value))).join('/');
+      events.push('BEGIN:VEVENT', 'UID:' + uid + '@travel.local', 'DTSTAMP:' + stamp, start);
+      if (end) events.push(end);
+      events.push('SUMMARY:' + calendarText(summary));
+      if (location) events.push('LOCATION:' + calendarText(location));
+      if (description) events.push('DESCRIPTION:' + calendarText(description));
+      events.push('END:VEVENT');
+    };
+    for (let day = 1; day <= totalDays; day++) {
+      for (const [index, flight] of getFlights(ctx, day).entries()) {
+        const departure = new Date(flight.depart_time), arrival = new Date(flight.arrive_time);
+        if (!Number.isFinite(+departure) || !(arrival > departure)) continue;
+        addEvent('flight', flight.id || day + '-' + index, 'DTSTART:' + icsInstant(departure),
+          'DTEND:' + icsInstant(arrival), flightTitle(flight), flight.departAirport, flightDetails(flight));
+      }
+      const date = window.TravelFlights.validDate(dayDateYMD?.(day));
+      if (!date) continue;
+      for (const [index, item] of getDayOrderedItems(day, false).entries()) {
+        const clock = time(item.time);
+        // An itinerary only stores local wall-clock time, with no location timezone or duration.
+        const start = /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(clock)
+          ? 'DTSTART:' + icsDate(date) + 'T' + clock.replace(':', '') + '00'
+          : 'DTSTART;VALUE=DATE:' + icsDate(date);
+        addEvent('place', item.id || day + '-' + index, start, '', item.name || '行程', item.address, info(item));
+      }
+      for (const hotel of getHotelsForDay(day)) {
+        const id = hotel.id || [hotel.name, hotel.address, hotel.start_day, hotel.end_day].join('/');
+        if (!stays.has(id)) stays.set(id, { hotel, start: date, end: date });
+        stays.get(id).end = date;
+      }
+    }
+    for (const [id, { hotel, start, end }] of stays) {
+      addEvent('hotel', id, 'DTSTART;VALUE=DATE:' + icsDate(start), 'DTEND;VALUE=DATE:' + nextIcsDate(end),
+        hotel.name || '住宿', hotel.address, hotel.note);
+    }
+    if (!events.length) return '';
+    const encoder = new TextEncoder();
+    return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Travel//Trip Calendar//EN', ...events, 'END:VCALENDAR', '']
+      .map(line => foldCalendarLine(line, encoder)).join('\r\n');
   };
 
   window.TravelExport = Object.freeze({
     buildItineraryText,
     buildBackupPlaceCardHtml,
     buildBackupHtml,
-    backupFileName
+    backupFileName, buildCalendarIcs, calendarFileName
   });
 })(window);

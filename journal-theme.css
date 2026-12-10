@@ -334,14 +334,34 @@ body.journal-theme #app .map-travel-extras-toggle .travel-icon { width: 18px; he
 body.journal-theme #app .alternative-section-title { display: flex; align-items: center; gap: 6px; }
 body.journal-theme #app .alternative-section-title .travel-icon { width: 18px; height: 18px; }
 body.journal-theme #app.mobile-container .map-travel-extras-controls { position: absolute; top: 14px; right: 14px; z-index: 20; display: flex; gap: 6px; }
+.travel-map-status {
+  position: absolute;
+  z-index: 10;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: max-content;
+  max-width: calc(100% - 32px);
+  padding: 10px 14px;
+  text-align: center;
+  color: var(--journal-ink, #263341);
+  background: var(--journal-surface, #fff);
+  border: 1px solid var(--journal-line, #b8c1cc);
+  border-radius: 8px;
+}
+.travel-map-status p { margin: 0 0 8px; }
+.travel-map-status button { min-height: 44px; }
 body.journal-theme #app .desktop-map-head { flex-wrap: wrap; }
 body.journal-theme #app .desktop-map-actions { flex-wrap: wrap; justify-content: flex-end; }
 body.journal-theme #app .desktop-itinerary #map { border: 1px solid var(--journal-line); border-radius: 8px !important; box-shadow: none; }
 
 /* Mobile is its own compact notebook, not a scaled desktop. */
-body.journal-theme #app.mobile-container { background: var(--journal-paper) !important; }
+body.journal-theme #app.mobile-container {
+  --journal-mobile-art: url('./desktop/journal-travel-mobile.webp');
+  background: var(--journal-paper) !important;
+}
 body.journal-theme #app.mobile-container .content-scroll { background: transparent !important; }
-body.journal-theme #app.mobile-container > .content-scroll { padding: 24px 18px; justify-content: flex-start; background: var(--journal-paper) url('./desktop/journal-travel.webp') right top / auto 180px no-repeat !important; }
+body.journal-theme #app.mobile-container > .content-scroll { padding: 24px 18px; justify-content: flex-start; background: var(--journal-paper) var(--journal-mobile-art) right top / auto 180px no-repeat !important; }
 body.journal-theme #app.mobile-container > .content-scroll > h1 { font-size: 30px; color: var(--journal-ink); margin-top: 14px; }
 body.journal-theme #app.mobile-container > .content-scroll > button { background: var(--journal-surface) !important; border-color: var(--journal-line) !important; color: var(--journal-coral-ink) !important; box-shadow: none !important; }
 body.journal-theme #app.mobile-container .trip-lobby-card { padding: 17px 15px; border-left-width: 1px !important; }
@@ -349,7 +369,7 @@ body.journal-theme #app.mobile-container .trip-lobby-card::before { display: non
 body.journal-theme #app.mobile-container .trip-lobby-card .text-xl { font-size: 18px; color: var(--journal-ink); }
 body.journal-theme #app.mobile-container .trip-lobby-card .text-gray-500 { color: var(--journal-muted); }
 body.journal-theme #app.mobile-container .trip-lobby-card:nth-child(3n+1) { border-color: #BFAE9A !important; }
-body.journal-theme #app.mobile-container .app-header { padding: calc(env(safe-area-inset-top, 0px) + 16px) 16px 8px; gap: 8px; background-size: auto 105px !important; background-position: right top !important; }
+body.journal-theme #app.mobile-container .app-header { padding: calc(env(safe-area-inset-top, 0px) + 16px) 16px 8px; gap: 8px; background: var(--journal-paper) var(--journal-mobile-art) right top / auto 105px no-repeat !important; }
 body.journal-theme #app.mobile-container .app-header-sync-row { flex: 0 0 100%; display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
 body.journal-theme #app.mobile-container .app-header-sync-row button { min-height: 32px; min-width: 44px; margin: 0; padding: 4px 9px; font-size: 11px; line-height: 1.4; border-radius: 6px; }
 body.journal-theme #app.mobile-container .app-header-sync-action { background: var(--journal-surface) !important; color: var(--journal-muted) !important; border: 1px solid #CDBDAA; backdrop-filter: none; }

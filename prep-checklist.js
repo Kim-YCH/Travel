@@ -1,10 +1,10 @@
-// version: 20261108.1
+// version: 261210
 // 準備清單功能：資料庫為主、前端只做快取；新增 / 編輯 / 刪除 / 勾選改成單筆 CRUD API。
 // 20260705.1：移除整份覆蓋式 prep_checklist_save，避免手機舊 localStorage 覆蓋 Google Sheet。
-// 20260705.1：離線時只允許查看，不允許新增、編輯、刪除、勾選或清空。
+// 離線時保留清單變更，恢復連線後依序同步。
 // 20260705.1：新增 / 編輯 / 刪除改成樂觀式局部 UI；背景排隊寫入，不再成功後整面重畫。
 (function () {
-  const VERSION = '20261108.1';
+  const VERSION = '261210';
   const STORAGE_PREFIX = 'travel_prepare_checklist_v5_cache::';
   const IMAGE_STORAGE_PREFIX = 'travel_prepare_images_v1::';
   const PREP_PENDING_QUEUE_PREFIX = 'travel_prepare_checklist_pending_v1::';
@@ -33,6 +33,7 @@
   const boundRoots = new WeakSet();
   const AUTO_REFRESH_MS = 60000;
   const AUTO_CHECK_MS = 30000;
+  const CHECKLIST_WRITE_TIMEOUT_MS = 15000;
 
   // 品項圖片：與清單文字狀態分開管理。imagesByItem[itemId] = [imgObj,...]
   const imagesByItem = {};
@@ -353,6 +354,7 @@
           createdAt: job.createdAt || new Date().toISOString()
         }))
       : [];
+    if (pendingMutations.length) syncStatus = pendingMutations.length + ' 筆待同步';
   }
 
   function savePendingQueue() {
@@ -360,13 +362,21 @@
     try { localStorage.setItem(getPendingQueueKey(), JSON.stringify(pendingMutations)); } catch (_) {}
   }
 
-  function enqueuePrepPendingMutation(action, payload) {
-    pendingMutations.push({
+  function enqueuePrepPendingMutation(action, payload, queueKey = getPendingQueueKey()) {
+    const job = {
       id: makeId('prepjob'),
       action,
       payload: payload || {},
       createdAt: new Date().toISOString()
-    });
+    };
+    if (queueKey !== getPendingQueueKey() || currentTripKey !== getStorageKey()) {
+      try {
+        const saved = safeJsonParse(localStorage.getItem(queueKey), []);
+        localStorage.setItem(queueKey, JSON.stringify([...(Array.isArray(saved) ? saved : []), job]));
+      } catch (_) {}
+      return;
+    }
+    pendingMutations.push(job);
     savePendingQueue();
     syncStatus = pendingMutations.length + ' 筆待同步';
     updateSyncUI();
@@ -382,10 +392,31 @@
         body: JSON.stringify(body),
         ...(controller ? { signal: controller.signal } : {})
       });
+      if (res.status === 408 || res.status === 429 || res.status >= 500) {
+        const error = new Error('HTTP ' + res.status);
+        error.code = 'CHECKLIST_TEMPORARY';
+        throw error;
+      }
+      if (res.ok === false) {
+        const error = new Error('HTTP ' + res.status);
+        error.code = 'CHECKLIST_REJECTED';
+        throw error;
+      }
       return await res.json();
     } finally {
       if (timeout !== null) clearTimeout(timeout);
     }
+  }
+
+  async function postChecklistMutation(body) {
+    const request = body.action === 'prep_item_check' ? { ...body, compact: true } : body;
+    const out = await apiPost(request, CHECKLIST_WRITE_TIMEOUT_MS);
+    if (!out || out.status !== 'success') {
+      const error = new Error((out && out.message) || 'write failed');
+      error.code = 'CHECKLIST_REJECTED';
+      throw error;
+    }
+    return out;
   }
 
   async function apiGet(url, timeoutMs = 20000) {
@@ -448,13 +479,16 @@
     if (selectedOwner && imagesLoadedForContext !== imagesContextKey) loadAllImages();
   }
 
-  function refreshChecklistFromDatabase() {
+  async function refreshChecklistFromDatabase() {
     if (!selectedOwner) return;
-    if (pendingWrites > 0 || pendingMutations.length > 0) {
+    if (pendingWrites > 0) {
       syncStatus = '儲存中，稍後更新';
       updateSyncUI();
       return;
     }
+    const key = currentTripKey;
+    if (pendingMutations.length) await flushPrepPendingQueue();
+    if (key !== currentTripKey || pendingMutations.length) return;
     loadFromSheet({ manual: true, partial: true });
     loadAllImages(true);
   }
@@ -494,7 +528,7 @@
 
       if (data && data.status === 'success') {
         // 20260705.1：資料庫是主資料。讀取時用 Google Sheet 取代前端快取，但只刷新準備清單區塊。
-        applyRemoteData(data, '已同步');
+        applyRemoteData(data, options.statusText || '已同步');
         if (options.partial === false) render();
         else refreshPersonalArea();
       } else {
@@ -526,7 +560,13 @@
   }
 
   async function flushPrepPendingQueue() {
-    if (isFlushingPendingMutations || !pendingMutations.length || !isBrowserOnline() || !API_URL || !selectedOwner) return;
+    if (isFlushingPendingMutations || pendingWrites > 0 || !pendingMutations.length || !isBrowserOnline() || !API_URL || !selectedOwner) return;
+
+    const queueKey = getPendingQueueKey();
+    const storageKey = currentTripKey;
+    const base = buildBasePayload('');
+    if (!base.tripName || base.tripName === '共用清單' || storageKey !== getStorageKey()) return;
+    const isCurrent = () => storageKey === currentTripKey && storageKey === getStorageKey();
 
     isFlushingPendingMutations = true;
     pendingWrites += 1;
@@ -534,35 +574,44 @@
     updateSyncUI();
 
     const queue = pendingMutations.slice();
-    let failedAt = -1;
+    const completed = new Set();
+    let rejectedCheck = false;
 
-    for (let index = 0; index < queue.length; index += 1) {
-      const job = queue[index];
+    for (const job of queue) {
       try {
-        const out = await apiPost({ ...buildBasePayload(job.action), ...(job.payload || {}) });
-        if (!out || out.status !== 'success') throw new Error((out && out.message) || 'write failed');
-        lastRemoteUpdatedAt = out.updatedAt || lastRemoteUpdatedAt;
-        lastSyncedAt = new Date().toISOString();
-        if (state && out.updatedAt) state.updatedAt = out.updatedAt;
+        const out = await postChecklistMutation({ ...base, action: job.action, ...(job.payload || {}) });
+        completed.add(job.id);
+        if (isCurrent()) {
+          lastRemoteUpdatedAt = out.updatedAt || lastRemoteUpdatedAt;
+          lastSyncedAt = new Date().toISOString();
+          if (state && out.updatedAt) state.updatedAt = out.updatedAt;
+        }
       } catch (err) {
         console.warn('prep checklist queued mutation failed:', job.action, err);
-        failedAt = index;
-        break;
+        if (job.action !== 'prep_item_check' || err?.code !== 'CHECKLIST_REJECTED') break;
+        completed.add(job.id);
+        rejectedCheck = true;
       }
     }
 
-    const sentCount = failedAt === -1 ? queue.length : failedAt;
-    const remain = failedAt === -1 ? [] : queue.slice(failedAt);
-    const sentIds = new Set(queue.slice(0, sentCount).map(job => job.id));
-    pendingMutations = pendingMutations.filter(job => !sentIds.has(job.id));
-    pendingMutations = remain.concat(pendingMutations.filter(job => !queue.some(queued => queued.id === job.id)));
-    savePendingQueue();
-    saveLocal(false);
-
     pendingWrites = Math.max(0, pendingWrites - 1);
     isFlushingPendingMutations = false;
-    syncStatus = pendingMutations.length ? pendingMutations.length + ' 筆待同步' : '已同步';
-    updateSyncUI();
+    if (isCurrent()) {
+      pendingMutations = pendingMutations.filter(job => !completed.has(job.id));
+      savePendingQueue();
+      saveLocal(false);
+      syncStatus = pendingMutations.length ? pendingMutations.length + ' 筆待同步' : '已同步';
+      updateSyncUI();
+      if (rejectedCheck && !pendingMutations.length) {
+        return loadFromSheet({ statusText: '部分勾選未儲存，已重新讀取' });
+      }
+    } else {
+      try {
+        const saved = safeJsonParse(localStorage.getItem(queueKey), queue);
+        localStorage.setItem(queueKey, JSON.stringify(saved.filter(job => !completed.has(job.id))));
+      } catch (_) {}
+      updateSyncUI();
+    }
   }
 
   function canWrite() {
@@ -587,22 +636,28 @@
     const trip = getCurrentTripInfo();
     if (!trip.name || trip.name === '共用清單') return Promise.resolve(null);
 
-    if (!isBrowserOnline()) {
-      enqueuePrepPendingMutation(action, payload);
-      return Promise.resolve({ status: 'queued', queued: true });
-    }
+    const base = buildBasePayload(action);
+    const queueKey = getPendingQueueKey();
+    const storageKey = currentTripKey;
+    const isCurrent = () => storageKey === currentTripKey && storageKey === getStorageKey();
+    const queueChange = () => {
+      enqueuePrepPendingMutation(action, payload, queueKey);
+      return { status: 'queued', queued: true };
+    };
+    if (!isBrowserOnline() && pendingWrites === 0) return Promise.resolve(queueChange());
 
     pendingWrites += 1;
     syncStatus = options.status || '儲存中';
     updateSyncUI();
 
     const job = writeQueue.then(async () => {
-      if (!isBrowserOnline()) throw new Error('offline');
+      const queuedForContext = isCurrent()
+        ? pendingMutations.length
+        : safeJsonParse(localStorage.getItem(queueKey), [])?.length;
+      if (!isBrowserOnline() || queuedForContext) return queueChange();
 
-      const out = await apiPost({ ...buildBasePayload(action), ...(payload || {}) });
-      if (!out || out.status !== 'success') {
-        throw new Error((out && out.message) || 'write failed');
-      }
+      const out = await postChecklistMutation({ ...base, ...(payload || {}) });
+      if (!isCurrent()) return out;
 
       lastRemoteUpdatedAt = out.updatedAt || lastRemoteUpdatedAt;
       lastSyncedAt = new Date().toISOString();
@@ -617,10 +672,10 @@
     }).catch(err => {
       console.warn('prep checklist mutation failed:', action, err);
 
-      if (!isBrowserOnline()) {
-        enqueuePrepPendingMutation(action, payload);
-        return { status: 'queued', queued: true };
-      }
+      const retryable = ['TypeError', 'SyntaxError', 'AbortError', 'TimeoutError'].includes(err?.name) ||
+        err?.code === 'CHECKLIST_TEMPORARY';
+      if (!isBrowserOnline() || (action === 'prep_item_check' && retryable)) return queueChange();
+      if (!isCurrent()) return null;
 
       if (typeof options.onError === 'function') {
         try { options.onError(err); } catch (rollbackErr) { console.warn('prep rollback failed:', rollbackErr); }
@@ -636,10 +691,10 @@
       return null;
     }).finally(() => {
       pendingWrites = Math.max(0, pendingWrites - 1);
-      if (pendingWrites === 0 && pendingMutations.length === 0 && isBrowserOnline() && syncStatus !== '儲存失敗') {
+      if (isCurrent() && pendingWrites === 0 && pendingMutations.length === 0 && isBrowserOnline() && syncStatus !== '儲存失敗') {
         syncStatus = '已儲存';
-        updateSyncUI();
       }
+      updateSyncUI();
     });
 
     writeQueue = job.then(() => null, () => null);
@@ -930,7 +985,7 @@
         <div class="prep-status-line">
           <span class="prep-updated-text">${selectedOwner ? (lastSyncedAt ? `更新 ${escapeHtml(formatTime(lastSyncedAt))}` : `版本 ${VERSION}`) : ''}</span>
           <span class="prep-status-right">
-            <button class="prep-refresh-btn" type="button" style="${selectedOwner ? '' : 'display:none;'}" ${(!selectedOwner || !isBrowserOnline() || pendingWrites > 0 || pendingMutations.length > 0) ? 'disabled' : ''}>${actionIcon('refresh')} 更新資料</button>
+            <button class="prep-refresh-btn" type="button" style="${selectedOwner ? '' : 'display:none;'}" ${(!selectedOwner || !isBrowserOnline() || pendingWrites > 0 || isLoadingRemote) ? 'disabled' : ''}>${actionIcon('refresh')} <span>${pendingMutations.length ? '重試同步' : '更新資料'}</span></button>
             <span class="prep-sync-pill" style="${syncText ? '' : 'display:none;'}">${escapeHtml(syncText)}</span>
           </span>
         </div>
@@ -963,7 +1018,7 @@
             <div class="prep-status-line">
               <span class="prep-updated-text">${selectedOwner ? (lastSyncedAt ? `更新 ${escapeHtml(formatTime(lastSyncedAt))}` : `版本 ${VERSION}`) : ''}</span>
               <span class="prep-status-right">
-                <button class="prep-refresh-btn" type="button" style="${selectedOwner ? '' : 'display:none;'}" ${(!selectedOwner || !isBrowserOnline() || pendingWrites > 0 || pendingMutations.length > 0) ? 'disabled' : ''}>${actionIcon('refresh')} 更新資料</button>
+                <button class="prep-refresh-btn" type="button" style="${selectedOwner ? '' : 'display:none;'}" ${(!selectedOwner || !isBrowserOnline() || pendingWrites > 0 || isLoadingRemote) ? 'disabled' : ''}>${actionIcon('refresh')} <span>${pendingMutations.length ? '重試同步' : '更新資料'}</span></button>
                 <span class="prep-sync-pill" style="${syncText ? '' : 'display:none;'}">${escapeHtml(syncText)}</span>
               </span>
             </div>
@@ -1004,7 +1059,10 @@
     const refreshBtn = root.querySelector('.prep-refresh-btn');
     if (refreshBtn) {
       refreshBtn.style.display = selectedOwner ? '' : 'none';
-      refreshBtn.disabled = !selectedOwner || !isBrowserOnline() || pendingWrites > 0 || pendingMutations.length > 0 || isLoadingRemote;
+      refreshBtn.disabled = !selectedOwner || !isBrowserOnline() || pendingWrites > 0 || isLoadingRemote;
+      const label = refreshBtn.querySelector('span:last-child');
+      const labelText = pendingMutations.length ? '重試同步' : '更新資料';
+      if (label && label.textContent !== labelText) label.textContent = labelText;
     }
     if (pill) {
       pill.textContent = syncText;
@@ -1909,7 +1967,8 @@
       return;
     }
 
-    if (pendingWrites > 0 || pendingMutations.length > 0 || isLoadingRemote) return;
+    if (pendingWrites > 0 || isLoadingRemote) return;
+    if (pendingMutations.length) return flushPrepPendingQueue();
     const now = Date.now();
     if (now - lastAutoRefreshAt >= AUTO_REFRESH_MS && !isEditingChecklistInput()) {
       lastAutoRefreshAt = now;
@@ -1935,7 +1994,7 @@
       if (!target || target === 'current' || target === 'prep' || target === 'checklist') refreshChecklistFromDatabase();
     });
     window.TRAVEL_PREP_REFRESH = refreshChecklistFromDatabase;
-    setInterval(autoSyncTick, AUTO_CHECK_MS);
+    setInterval(() => { if (!document.hidden) autoSyncTick(); }, AUTO_CHECK_MS);
   }
 
   function ensureLoadedForCurrentTrip() {

@@ -10,7 +10,7 @@
  */
 'use strict';
 
-const VERSION = '20261108.1';
+const VERSION = '261210';
 const SHELL_CACHE = `travel-shell-${VERSION}`;
 const PREP_IMAGE_CACHE = 'travel-prep-images-v1';
 const PREP_IMAGE_CACHE_LIMIT = 60;
@@ -37,6 +37,7 @@ const SHELL_ASSETS = [
   `./js/flights.js?v=${VERSION}`,
   `./js/flight-ui.js?v=${VERSION}`,
   './desktop/journal-travel.webp',
+  './desktop/journal-travel-mobile.webp',
   './desktop/journal-panorama.webp',
   './desktop/journal-header-mist.webp',
   `./js/utils.js?v=${VERSION}`,
@@ -61,7 +62,7 @@ const SHELL_ASSETS = [
   `./favicon-32x32.png?v=${VERSION}`,
   `./apple-touch-icon.png?v=${VERSION}`,
   './desktop/travel-sky.png',
-  './desktop/travel-plane.png',
+  './desktop/travel-plane.webp',
   './icon-192.png',
   './icon-512.png'
 ];

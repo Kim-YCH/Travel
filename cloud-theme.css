@@ -1306,7 +1306,7 @@ button.bg-blue-600, button.bg-teal-600, button.bg-gray-800, button.bg-gray-700,
   width: 28px;
   height: 28px;
   border-radius: 0;
-  background: url('./desktop/travel-plane.png') center / contain no-repeat;
+  background: url('./desktop/travel-plane.webp') center / contain no-repeat;
   transform: none;
 }
 .mobile-container .app-map-mode .app-header::before { right: 46%; }

@@ -5,7 +5,7 @@ createApp({
   setup() {
     const API_URL = window.TRAVEL_CONFIG?.API_URL || '';
     const GOOGLE_MAPS_API_KEY = window.TRAVEL_CONFIG?.GOOGLE_MAPS_API_KEY || '';
-    const APP_VERSION = window.TRAVEL_CONFIG?.APP_VERSION || '20261108.1';
+    const APP_VERSION = window.TRAVEL_CONFIG?.APP_VERSION || '261210';
     // 這些模組必須在 app.js 之前同步載入；缺任何一個都無法運作，直接中止比在執行期才報錯好追。
     [
       'TravelUtils', 'TravelApi', 'TravelCache', 'TravelItinerary',
@@ -105,10 +105,13 @@ createApp({
     let syncRetryTimer = null;
     let mutationWriteChain = Promise.resolve();
     let pendingMutationWrites = 0;
+    let mutationRevision = 0;
+    let tripFetchRevision = 0;
     let pendingQueueFlushPromise = null;
     let debugTitleClickCount = 0;
     let debugTitleClickTimer = null;
     let lastMoneyRefreshAt = 0;
+    let financeReadType = 'tripFinance';
     const MONEY_REFRESH_INTERVAL_MS = 60 * 1000;
     const MONEY_REFRESH_THROTTLE_MS = 15 * 1000;
     const SYNC_RETRY_INTERVAL_MS = 30 * 1000;
@@ -204,6 +207,8 @@ createApp({
     const airportMapLocations = ref({});
     const pendingAirportMapLookups = new Map();
     const isMapReady = ref(false);
+    const mapLoadStatus = ref('idle');
+    let mapLoadPromise = null;
     const mapLocatorOpen = ref(false);
     const selectedMapPoint = ref(null);
     const probeSearchOpen = ref(false);
@@ -1188,6 +1193,7 @@ createApp({
     };
 
     const enqueueMutationWrite = (write) => {
+      mutationRevision++;
       pendingMutationWrites += 1;
       const request = mutationWriteChain.then(write, write);
       mutationWriteChain = request.catch(() => undefined);
@@ -1569,47 +1575,51 @@ createApp({
       openExternalMap(place);
     };
 
+    const markMapReady = () => {
+      if (typeof window.google?.maps?.Map !== 'function') return false;
+      isMapReady.value = true;
+      mapLoadStatus.value = 'ready';
+      return true;
+    };
+
     const loadGoogleMaps = () => {
-      if (window.google && window.google.maps) {
-        try { autocompleteService = new google.maps.places.AutocompleteService(); } catch(e){}
-        isMapReady.value = true;
-        return Promise.resolve();
-      }
+      if (markMapReady()) return Promise.resolve(true);
+      if (mapLoadPromise) return mapLoadPromise;
+      if (mapLoadStatus.value === 'error') return Promise.resolve(false);
 
-      return new Promise((resolve) => {
-        const existed = document.querySelector('script[data-google-maps-loader="1"]');
-        if (existed) {
-          const timer = setInterval(() => {
-            if (window.google && window.google.maps) {
-              clearInterval(timer);
-              try { autocompleteService = new google.maps.places.AutocompleteService(); } catch(e){}
-              isMapReady.value = true;
-              resolve();
-            }
-          }, 100);
-          return;
-        }
-
-        const s = document.createElement('script');
-        s.src = `https://maps.googleapis.com/maps/api/js?key=${GOOGLE_MAPS_API_KEY}&libraries=places&language=zh-TW`;
-        s.async = true;
-        s.defer = true;
-        s.setAttribute('data-google-maps-loader', '1');
-
-        s.onload = () => {
-          try { autocompleteService = new google.maps.places.AutocompleteService(); } catch(e){}
-          isMapReady.value = true;
-          resolve();
+      mapLoadStatus.value = 'loading';
+      const script = document.createElement('script');
+      script.src = `https://maps.googleapis.com/maps/api/js?key=${GOOGLE_MAPS_API_KEY}&libraries=places&language=zh-TW`;
+      script.async = true;
+      script.setAttribute('data-google-maps-loader', '1');
+      let finish;
+      mapLoadPromise = new Promise(resolve => {
+        const timer = setTimeout(() => finish(false), 10000);
+        finish = ready => {
+          if (!mapLoadPromise) return;
+          clearTimeout(timer);
+          script.onload = script.onerror = null;
+          mapLoadPromise = null;
+          if (!ready) {
+            script.parentNode?.removeChild(script);
+            isMapReady.value = false;
+            mapLoadStatus.value = 'error';
+          }
+          resolve(ready);
         };
-
-        s.onerror = () => resolve();
-        document.head.appendChild(s);
       });
+      const pending = mapLoadPromise;
+      script.onload = () => finish(markMapReady());
+      script.onerror = () => finish(false);
+      try { document.head.appendChild(script); }
+      catch (_) { finish(false); }
+      return pending;
     };
 
     // 共用同一個 AutocompleteService，避免每處搜尋各自建立實例。
     const ensureAutocompleteService = async () => {
       if (!window.google || !window.google.maps) await loadGoogleMaps();
+      if (!window.google?.maps?.places?.AutocompleteService) return null;
       if (!autocompleteService) autocompleteService = new google.maps.places.AutocompleteService();
       return autocompleteService;
     };
@@ -2404,6 +2414,26 @@ createApp({
       updateMapMarkers();
     };
 
+    const renderDayMap = async () => {
+      const trip = currentTrip.value;
+      if (!trip || !(await loadGoogleMaps()) || !isDayMapView() ||
+        String(currentTrip.value?.id || '') !== String(trip.id)) return false;
+      try {
+        initGoogleMap();
+        return true;
+      } catch (error) {
+        console.warn('map initialization failed:', error);
+        isMapReady.value = false;
+        mapLoadStatus.value = 'error';
+        return false;
+      }
+    };
+
+    const retryDayMap = () => {
+      if (mapLoadStatus.value === 'error') mapLoadStatus.value = 'idle';
+      return switchDayViewMode('map');
+    };
+
     const switchDayViewMode = async (mode) => {
       const previousMapCenter = mapInstance?.getCenter?.()?.toJSON?.() || null;
       const previousMapZoom = mapInstance?.getZoom?.();
@@ -2412,11 +2442,11 @@ createApp({
 
       if (dayViewMode.value === 'map') {
         mapDisplayFilter.value = `day-${currentDay.value || 1}`;
-        await loadGoogleMaps();
-        initGoogleMap();
+        const tripId = currentTrip.value?.id;
+        if (!(await renderDayMap())) return;
 
         setTimeout(() => {
-          if (mapInstance && window.google) {
+          if (isDayMapView() && currentTrip.value?.id === tripId && mapInstance && window.google) {
             google.maps.event.trigger(mapInstance, 'resize');
             updateMapMarkers();
             if (previousMapCenter && Number.isFinite(previousMapZoom)) {
@@ -2551,9 +2581,7 @@ createApp({
       scheduleSortableInit();
 
       if (isDayMapView()) {
-        await loadGoogleMaps();
-        if (String(currentTrip.value?.id || '') !== String(tripId)) return;
-        initGoogleMap();
+        void renderDayMap();
       } else {
         updateMapMarkers();
       }
@@ -2684,6 +2712,7 @@ createApp({
 
     const fetchData = async (options = {}) => {
       if(!currentTrip.value) return false;
+      tripFetchRevision++;
 
       const tripId = currentTrip.value.id;
       const flightReadRevision = flightDataRevision;
@@ -2762,15 +2791,7 @@ createApp({
         scheduleSortableInit();
 
         if (isDayMapView()) {
-          await loadGoogleMaps();
-          if (String(currentTrip.value?.id || '') !== String(tripId)) return false;
-          initGoogleMap();
-          setTimeout(() => {
-            if (String(currentTrip.value?.id || '') === String(tripId) && mapInstance && window.google) {
-              google.maps.event.trigger(mapInstance, 'resize');
-              updateMapMarkers();
-            }
-          }, 100);
+          void renderDayMap();
         } else {
           updateMapMarkers();
         }
@@ -4972,6 +4993,9 @@ createApp({
 
       isAddingExpense.value = true;
 
+      const tripId = String(currentTrip.value.id);
+      const draft = newExpense.value;
+      const draftSnapshot = JSON.stringify(draft);
       const uid = generateId();
       const d = normalizeExpenseRecord({
         id: uid,
@@ -4989,16 +5013,6 @@ createApp({
       expenses.value.unshift(d);
       scheduleTripCacheSave();
 
-      newExpense.value = {
-        date: defaultRegistrationDate(),
-        title: '',
-        amount: '',
-        currency: 'TWD',
-        payer: people.value[0]?.name || '',
-        involved: people.value.map(p => p.name),
-        category: '飲食'
-      };
-
       try {
         const res = await postJSON({
           action: 'add',
@@ -5012,16 +5026,29 @@ createApp({
         if (res && res.status === 'error') {
           throw new Error(res.message || 'add expense failed');
         }
+        if (String(currentTrip.value?.id || '') === tripId &&
+          newExpense.value === draft && JSON.stringify(draft) === draftSnapshot) {
+          newExpense.value = {
+            date: defaultRegistrationDate(),
+            title: '',
+            amount: '',
+            currency: 'TWD',
+            payer: people.value[0]?.name || '',
+            involved: people.value.map(p => p.name),
+            category: '飲食'
+          };
+        }
       } catch (err) {
         console.error('addExpense sync failed:', err);
 
-        const idx = expenses.value.findIndex(x => String(x.id) === String(uid));
-        if (idx !== -1) {
-          expenses.value.splice(idx, 1);
-          scheduleTripCacheSave();
+        if (String(currentTrip.value?.id || '') === tripId) {
+          const idx = expenses.value.findIndex(x => String(x.id) === String(uid));
+          if (idx !== -1) {
+            expenses.value.splice(idx, 1);
+            scheduleTripCacheSave();
+          }
+          alert(`分帳儲存失敗，已保留表單內容。${err?.message ? '\n原因：' + err.message : ''}`);
         }
-
-        alert('記帳寫入失敗，已取消剛剛新增的資料，請稍後再試。');
       } finally {
         isAddingExpense.value = false;
       }
@@ -5219,8 +5246,10 @@ createApp({
       appVersion: APP_VERSION,
       isKoreaTrip: isKoreaTrip.value,
       dayLabel,
+      dayDateYMD: day => dayLabel(day) ? dayDateYMD(day) : '',
       getDayOrderedItems,
       getHotelsForDay,
+      getFlightsForDay: day => TravelFlights.timelineSlots(showFlightsTab.value ? flightCards.value : [], [], day).tail,
       getMapExportLinks
     });
 
@@ -5228,19 +5257,29 @@ createApp({
 
 
 
-    const buildBackupHtml = () => TravelExport.buildBackupHtml(exportContext());
-
-    const downloadBackupHtml = () => {
-      const html = buildBackupHtml();
-      if (!html) return;
-      const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+    const downloadExport = (data, type, fileName) => {
+      const url = URL.createObjectURL(new Blob([data], { type }));
       const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = TravelExport.backupFileName(currentTrip.value?.name, APP_VERSION);
+      a.href = url;
+      a.download = fileName;
       document.body.appendChild(a);
       a.click();
       a.remove();
-      setTimeout(() => URL.revokeObjectURL(a.href), 500);
+      setTimeout(() => URL.revokeObjectURL(url), 500);
+    };
+
+    const downloadBackupHtml = () => {
+      const html = TravelExport.buildBackupHtml(exportContext());
+      if (html) downloadExport(html, 'text/html;charset=utf-8', TravelExport.backupFileName(currentTrip.value?.name, APP_VERSION));
+    };
+
+    const downloadCalendarIcs = () => {
+      const calendar = TravelExport.buildCalendarIcs(exportContext());
+      if (!calendar) {
+        alert('沒有可匯出的行事曆項目，請先確認旅程日期與行程。');
+        return;
+      }
+      downloadExport(calendar, 'text/calendar;charset=utf-8', TravelExport.calendarFileName(currentTrip.value?.name));
     };
 
     // navigator.clipboard 只在安全內容（https 或 localhost）存在。
@@ -5348,38 +5387,64 @@ createApp({
       !document.hidden
     );
 
-    const refreshMoneyData = async (options = {}) => {
-      const force = options.force === true;
-      if (isRefreshingMoney.value || !currentTrip.value?.id) return false;
-      if (!force && !canAutoRefreshMoney()) return false;
-      if (!force && Date.now() - lastMoneyRefreshAt < MONEY_REFRESH_THROTTLE_MS) return false;
-      if (isLoading.value || isAddingExpense.value || isSavingExpense.value || isSavingSharedWallet.value || isSavingPersonalLedger.value) return false;
+    const isFinanceWriting = () => (
+      pendingMutationWrites > 0 || pendingSyncQueue.value.length > 0 ||
+      isAddingExpense.value || isSavingExpense.value || isSavingSharedWallet.value ||
+      isUpdatingSharedWalletSetting.value || isSavingPersonalLedger.value
+    );
+
+    const applyFinanceSnapshot = (data, tripId) => {
+      const settings = data?.trip;
+      const wallet = data?.sharedWalletTransactions ?? data?.shared_wallet_transactions;
+      if (!settings || String(settings.id || '') !== String(tripId) ||
+        !Array.isArray(data.expenses) || !Array.isArray(data.people) ||
+        !Array.isArray(wallet) || !Array.isArray(data.personalLedgerEntries ?? [])) {
+        throw new Error('invalid finance snapshot');
+      }
+      expenses.value = data.expenses.map(normalizeExpenseRecord);
+      people.value = filterActualPeople(data.people);
+      if (!people.value.length) people.value = [{ id: 'default', name: '我' }];
+      sharedWalletTransactions.value = wallet.map(normalizeSharedWalletTransaction);
+      personalLedgerManualEntries.value = (data.personalLedgerEntries ?? []).map(normalizeManualEntry);
+      const financeFields = ['shared_wallet_enabled', 'foreign_currency', 'foreign_to_twd_rate'];
+      const changedFields = Object.fromEntries(financeFields
+        .filter(field => Object.prototype.hasOwnProperty.call(settings, field))
+        .map(field => [field, settings[field]]));
+      Object.assign(currentTrip.value, changedFields);
+      syncPersonSelections();
+      syncLedgerOwnerSelection();
+      syncCurrencySettingsFromTrip();
+      scheduleTripCacheSave();
+    };
+
+    const refreshMoneyData = async () => {
+      const tripId = String(currentTrip.value?.id || '');
+      const trip = currentTrip.value;
+      if (isRefreshingMoney.value || !tripId) return false;
+      if (!canAutoRefreshMoney()) return false;
+      if (Date.now() - lastMoneyRefreshAt < MONEY_REFRESH_THROTTLE_MS) return false;
+      if (isLoading.value || isFinanceWriting()) return false;
 
       isRefreshingMoney.value = true;
-      if (force) {
-        syncStatus.value = 'syncing';
-        syncMessage.value = '';
-      }
+      const revision = mutationRevision;
+      const fetchRevision = tripFetchRevision;
+      const isCurrent = () => canAutoRefreshMoney() && currentTrip.value === trip && fetchRevision === tripFetchRevision &&
+        revision === mutationRevision && !isLoading.value && !isFinanceWriting();
       try {
-        await flushPendingQueue();
-        if (pendingSyncQueue.value.length) return false;
-
-        const refreshed = await fetchData({
-          force,
-          silent: options.silent !== false,
-          skipWeather: true
-        });
-        if (refreshed) {
-          syncStatus.value = 'synced';
-          syncMessage.value = '已同步';
+        const params = { type: financeReadType, tripId };
+        let data = await apiGet(params);
+        if (params.type === 'tripFinance' && data?.status === 'error' && data.message === 'invalid type') {
+          financeReadType = 'tripData';
+          if (!isCurrent()) return false;
+          data = await apiGet({ ...params, type: financeReadType });
         }
-        return refreshed;
+        if (!isCurrent()) return false;
+        if (!data || data.status === 'error') throw new Error(data?.message || 'finance refresh failed');
+        applyFinanceSnapshot(data, tripId);
+        lastMoneyRefreshAt = Date.now();
+        return true;
       } catch (err) {
         console.error('refreshMoneyData failed:', err);
-        if (force) {
-          syncStatus.value = 'error';
-          syncMessage.value = '同步失敗';
-        }
         return false;
       } finally {
         isRefreshingMoney.value = false;
@@ -5395,9 +5460,7 @@ createApp({
     const updateMoneyAutoRefresh = () => {
       stopMoneyAutoRefresh();
       if (!canAutoRefreshMoney()) return;
-      moneyRefreshTimer = setInterval(() => {
-        refreshMoneyData({ silent: true });
-      }, MONEY_REFRESH_INTERVAL_MS);
+      moneyRefreshTimer = setInterval(refreshMoneyData, MONEY_REFRESH_INTERVAL_MS);
     };
 
     const stopSyncRetry = () => {
@@ -5466,7 +5529,7 @@ createApp({
 
       scheduleSortableInit();
       if (tab === 'money' || tab === 'ledger') {
-        await refreshMoneyData({ silent: true });
+        await refreshMoneyData();
       }
     };
 
@@ -5548,7 +5611,7 @@ createApp({
         fetchTrips();
       } else if (currentView.value === 'app') {
         if (pendingSyncQueue.value.length) flushPendingQueue();
-        if (canAutoRefreshMoney()) refreshMoneyData({ silent: true });
+        if (canAutoRefreshMoney()) refreshMoneyData();
         scheduleTripWeatherLoad(250);
         loadTripForecast().catch((err) => console.warn('loadTripForecast failed:', err));
       }
@@ -5566,7 +5629,7 @@ createApp({
     const handleOnline = async () => {
       await flushPendingQueue();
       if (!pendingSyncQueue.value.length && canAutoRefreshMoney()) {
-        refreshMoneyData({ silent: true });
+        refreshMoneyData();
       }
     };
 
@@ -5623,7 +5686,7 @@ createApp({
       categories, itineraryTypes, currencyOptions, foreignCurrencyOptions,
       foreignCurrency, foreignToTwdRate, isSavingCurrencySettings,
       searchResults, translatedSearchHint, isSearching, isResolvingMapUrl, mapUrlResolveError, mapUrlProvider, isCoordinateMode, resolvedCoordName,
-      isMapReady, mapDisplayFilter, showMapHotels, showMapAirports, showMapAlternatives, toggleMapHotels, toggleMapAirports, toggleMapAlternatives, mapLocatorOpen, selectedMapPoint, currentDayMapPoints,
+      isMapReady, mapLoadStatus, retryDayMap, mapDisplayFilter, showMapHotels, showMapAirports, showMapAlternatives, toggleMapHotels, toggleMapAirports, toggleMapAlternatives, mapLocatorOpen, selectedMapPoint, currentDayMapPoints,
       probeSearchOpen, probeQuery, probeResults, probeIsSearching, probePlace,
       tripWeather,
       newHotel, hotelSearchQuery, hotelSearchResults, hotelIsSearching, isAddingHotel, isDeletingHotel,
@@ -5674,7 +5737,7 @@ createApp({
       filteredExpenses, filteredCategoryAnalysis,
       filteredDayExpenseAnalysis, filteredPayerExpenseAnalysis,
 
-      exportItinerary, shareItinerary, downloadBackupHtml, isKoreaTrip,
+      exportItinerary, shareItinerary, downloadBackupHtml, downloadCalendarIcs, isKoreaTrip,
       tripForecast,
 
       showEditModal, editPlace,

@@ -1,34 +1,58 @@
 <!DOCTYPE html>
-<!-- version: 20261108.1 -->
+<!-- version: 261210 -->
 <html lang="zh-TW">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>出發囉</title>
-  <link rel="icon" type="image/svg+xml" href="./favicon.svg?v=20261108.1" />
-  <link rel="icon" type="image/png" sizes="32x32" href="./favicon-32x32.png?v=20261108.1" />
-  <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png?v=20261108.1" />
-  <link rel="manifest" href="./site.webmanifest?v=20261108.1" />
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg?v=261210" />
+  <link rel="icon" type="image/png" sizes="32x32" href="./favicon-32x32.png?v=261210" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png?v=261210" />
+  <link rel="manifest" href="./site.webmanifest?v=261210" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 
-  <script src="./js/device-router.js?v=20261108.1" data-current-view="mobile" data-mobile-url="./" data-desktop-url="./desktop/"></script>
-  <script src="./vendor/vue.global.prod.js?v=20261108.1"></script>
-  <script src="./vendor/Sortable.min.js?v=20261108.1"></script>
+  <script src="./js/device-router.js?v=261210" data-current-view="mobile" data-mobile-url="./" data-desktop-url="./desktop/"></script>
+  <link rel="preload" as="image" href="./desktop/journal-travel-mobile.webp" />
+  <script src="./vendor/vue.global.prod.js?v=261210"></script>
+  <script src="./vendor/Sortable.min.js?v=261210"></script>
 
-  <link rel="stylesheet" href="./style.css?v=20261108.1" />
-  <link rel="stylesheet" href="./cloud-theme.css?v=20261108.1" />
+  <link rel="stylesheet" href="./style.css?v=261210" />
+  <link rel="stylesheet" href="./cloud-theme.css?v=261210" />
   <!-- 必須排在所有專案 CSS 之後，才能重現 CDN 的層疊行為。
        cdn.tailwindcss.com 是在執行期把 <style> 用 document.head.append() 插進去的，
        而那段程式被 `document.body &&` 擋住，第一次注入必定發生在 <body> 出現之後 ——
        那時 head 裡的 <link> 全都在了，所以 Tailwind 的樣式其實排在最後、
        同權重打平時是 Tailwind 贏。排到前面會讓 preflight 的 padding:0 / font-size:100%
        等規則反被 style.css 蓋掉，全站表單控制項尺寸都會變。 -->
-  <link rel="stylesheet" href="./tailwind-static.css?v=20261108.1" />
-  <link rel="stylesheet" href="./journal-theme.css?v=20261108.1" />
-  <link rel="stylesheet" href="./journal-finance.css?v=20261108.1" />
-  <link rel="stylesheet" href="./journal-prep.css?v=20261108.1" />
-  <link rel="stylesheet" href="./flights.css?v=20261108.1" />
+  <link rel="stylesheet" href="./tailwind-static.css?v=261210" />
+  <link rel="stylesheet" href="./journal-theme.css?v=261210" />
+  <link rel="stylesheet" href="./journal-finance.css?v=261210" />
+  <link rel="stylesheet" href="./journal-prep.css?v=261210" />
+  <link rel="stylesheet" href="./flights.css?v=261210" />
+  <script defer src="./config.js?v=261210"></script>
+  <script defer src="./cache-refresh.js?v=261210"></script>
+  <script defer src="./keyword-map.js?v=261210"></script>
+  <script defer src="./js/utils.js?v=261210"></script>
+  <script defer src="./js/api.js?v=261210"></script>
+  <script defer src="./js/cache.js?v=261210"></script>
+  <script defer src="./js/maps.js?v=261210"></script>
+  <script defer src="./js/places.js?v=261210"></script>
+  <script defer src="./js/itinerary.js?v=261210"></script>
+  <script defer src="./js/hotels.js?v=261210"></script>
+  <script defer src="./js/expenses.js?v=261210"></script>
+  <script defer src="./js/sync-queue.js?v=261210"></script>
+  <script defer src="./js/sync-debug.js?v=261210"></script>
+  <script defer src="./js/personal-ledger.js?v=261210"></script>
+  <script defer src="./js/weather.js?v=261210"></script>
+  <script defer src="./js/export.js?v=261210"></script>
+  <script defer src="./js/probe-search.js?v=261210"></script>
+  <script defer src="./js/icon-system.js?v=261210"></script>
+  <script defer src="./js/flights.js?v=261210"></script>
+  <script defer src="./js/flight-ui.js?v=261210"></script>
+  <script defer src="./app.js?v=261210"></script>
+  <script defer src="./search-zh-label.js?v=261210"></script>
+  <script defer src="./prep-checklist.js?v=261210"></script>
 </head>
 <body class="journal-theme">
 
@@ -206,9 +230,14 @@
             </div>
             <div
               v-if="!isMapReady"
-              class="text-center text-gray-400 text-sm absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-10 pointer-events-none"
+              class="travel-map-status"
+              role="status"
             >
-              地圖載入中...
+              <template v-if="mapLoadStatus === 'error'">
+                <p>地圖暫時無法載入</p>
+                <button type="button" class="map-mode-btn" @click="retryDayMap">重試地圖</button>
+              </template>
+              <span v-else>地圖載入中…</span>
             </div>
 
             <button
@@ -942,6 +971,12 @@
           class="w-full bg-white text-amber-700 border border-amber-200 h-[54px] rounded-lg font-bold shadow-sm active:scale-95 transition flex justify-center items-center gap-2"
     ><span class="inline-icon" v-html="renderIcon('download')"></span> 產生備份網頁</button>
 
+        <button
+          type="button"
+          @click="downloadCalendarIcs"
+          class="w-full bg-white text-amber-700 border border-amber-200 h-[54px] rounded-lg font-bold shadow-sm active:scale-95 transition flex justify-center items-center gap-2"
+        ><span class="inline-icon" v-html="renderIcon('download')"></span> 下載行事曆（.ics）</button>
+
         <h3 class="font-bold text-gray-700 mt-6 ml-1"><span class="inline-icon" v-html="renderIcon('bed')"></span> 住宿設定</h3>
         <div class="card hotel-search-card border border-teal-100 space-y-3 relative z-30">
      
@@ -1530,30 +1565,6 @@
     </section>
   </div>
 </div>
-
-<script src="./config.js?v=20261108.1"></script>
-<script src="./cache-refresh.js?v=20261108.1"></script>
-<script src="./keyword-map.js?v=20261108.1"></script>
-<script src="./js/utils.js?v=20261108.1"></script>
-<script src="./js/api.js?v=20261108.1"></script>
-<script src="./js/cache.js?v=20261108.1"></script>
-<script src="./js/maps.js?v=20261108.1"></script>
-<script src="./js/places.js?v=20261108.1"></script>
-<script src="./js/itinerary.js?v=20261108.1"></script>
-<script src="./js/hotels.js?v=20261108.1"></script>
-<script src="./js/expenses.js?v=20261108.1"></script>
-<script src="./js/sync-queue.js?v=20261108.1"></script>
-<script src="./js/sync-debug.js?v=20261108.1"></script>
-<script src="./js/personal-ledger.js?v=20261108.1"></script>
-<script src="./js/weather.js?v=20261108.1"></script>
-<script src="./js/export.js?v=20261108.1"></script>
-<script src="./js/probe-search.js?v=20261108.1"></script>
-<script src="./js/icon-system.js?v=20261108.1"></script>
-<script src="./js/flights.js?v=20261108.1"></script>
-<script src="./js/flight-ui.js?v=20261108.1"></script>
-<script src="./app.js?v=20261108.1"></script>
-<script src="./search-zh-label.js?v=20261108.1"></script>
-<script src="./prep-checklist.js?v=20261108.1"></script>
 
 </body>
 </html>

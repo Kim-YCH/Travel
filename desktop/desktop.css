@@ -4254,7 +4254,7 @@ button.suggestion-item {
   width: 40px;
   height: 40px;
   border-radius: 0;
-  background: url('./travel-plane.png') center / contain no-repeat;
+  background: url('./travel-plane.webp') center / contain no-repeat;
   transform: none;
 }
 .desktop-app .desktop-header h1 {
